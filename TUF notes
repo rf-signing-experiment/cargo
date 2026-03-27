@@ -1,0 +1,65 @@
+Yes, use TUF's JSON format for the key file. For the signed document, the TUF envelope with canonical JSON is a good fit too. tuffet already exposes the parts you need, and I built a working sign-and-verify example against it. The example verifies a signed document and rejects a tampered copy.
+
+Key file: use TUF's key format
+Use the same { keyid: { keytype, scheme, keyval } } map that root metadata uses. This gives you:
+
+Algorithm fixed in the key entry (point 5 from before). crypto::verify_signature refuses a key whose keytype and scheme don't match.
+Existing tools: keys made with python-tuf, securesystemslib, or tuffet's PrivateKey already come in this format.
+No new code: it deserializes directly into BTreeMap<KeyId, Key>.
+
+{
+  "keys": {
+    "online-2026-10": {
+      "keytype": "ed25519",
+      "scheme": "ed25519",
+      "keyval": { "public": "16fda965..." }
+    }
+  },
+  "threshold": 1
+}
+Signed document: TUF envelope
+
+{
+  "signatures": [{ "keyid": "online-2026-10", "sig": "09d3..." }],
+  "signed": {
+    "_type": "cargo-registry",
+    "version": 7,
+    "expires": "2026-11-01T00:00:00Z",
+    "data": {
+      // fields here OVERRIDE the non-signed portion
+      "merkle": {
+        "sha256": "ab12..."
+      },
+      "api": "https://crates.io",
+      "dl": "./crates/",
+      "auth-required": false,
+    }
+  }
+}
+
+Parts of tuffet you can use
+Need	tuffet API
+Key types (serde)	metadata::{Key, KeyId, SignatureScheme}
+Parse the envelope and get the signed bytes	pouf::{Json, Pouf}: Json::decode::<YourPayload>(bytes) returns signed, signatures and canonical_signed
+Verify	crypto::verify_signature(&key, &decoded.canonical_signed, &sig.sig)
+Sign (server side)	crypto::PrivateKey with Signer::sign(&Json::canonicalize(&payload)?), then Json::encode
+Fetch the key file	Updater::refresh, then get_target_info and download_target
+Verification comes down to this:
+
+
+let decoded = Json::decode::<FastHash>(bytes)?;
+let ok = decoded.signatures.iter().any(|s| {
+    trusted.keys.get(&s.keyid).is_some_and(|k| {
+        crypto::verify_signature(k, &decoded.canonical_signed, &s.sig).is_ok()
+    })
+});
+// only after `ok`: check _type, expires, max validity, version
+What you can't reuse
+Metadata<T> and Metadata::verify_signatures. T must implement Role, whose TYPE can only be root, timestamp, snapshot or targets. Don't implement Role for your payload to get around this; it would label your document as a TUF role. The any() loop above replaces verify_signatures for a threshold of 1.
+The date helper. tuffet's YYYY-MM-DDTHH:MM:SSZ serializer is private, so write your own with jiff (a few lines in metadata/datetime.rs). Parse strictly. Or store expiry as an integer Unix timestamp and skip date formatting entirely.
+Security points that come with this format
+Never use a TUF role key as an online key, or the reverse. Both formats sign plain canonical JSON with no prefix, so a shared key could sign documents valid in either system. Separate keys plus a distinct _type keep the two apart.
+Check _type and the other fields only after the signature check passes.
+Limit the download size before calling Json::decode.
+Key IDs are only labels, as in tuffet itself (TAP 12). Look up keys by ID, but trust only the key material.
+The example is at /tmp/claude-1000/-lindata-git-rftuf/e8974fca-d8b8-414a-b606-fde7cdc9f2c6/scratchpad/fastsig/src/main.rs. It depends on your local tuffet checkout. I didn't change anything in the repository.

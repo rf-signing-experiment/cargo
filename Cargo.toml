@@ -128,6 +128,8 @@ varisat = "0.2.2"
 walkdir = "2.5.0"
 windows-sys = "0.61"
 winnow = "1.0.1"
+merkle-store = { git = "https://github.com/rf-signing-experiment/merkle-store" }
+tuffet = { git = "https://github.com/rf-signing-experiment/tuffet" }
 
 [workspace.lints.rust]
 rust_2018_idioms = "warn" # TODO: could this be removed?
@@ -240,6 +242,8 @@ unicode-ident.workspace = true
 url.workspace = true
 walkdir.workspace = true
 winnow.workspace = true
+tuffet.workspace = true
+merkle-store.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

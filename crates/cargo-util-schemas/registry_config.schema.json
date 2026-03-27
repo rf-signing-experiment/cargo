@@ -19,6 +19,9 @@
       "description": "Whether all operations require authentication. See [RFC 3139].\n\n[RFC 3139]: https://rust-lang.github.io/rfcs/3139-cargo-alternative-registry-auth.html",
       "type": "boolean",
       "default": false
+    },
+    "signed": {
+      "description": "Optional TUF-style signed envelope (`{ \"signatures\": [...], \"signed\": ... }`)\nwhose `signed` payload is a [`SignedConfig`].\n\nThis is unverified data. It must be checked against a trusted key\nbefore the payload is used."
     }
   },
   "required": [

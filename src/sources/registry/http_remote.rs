@@ -10,16 +10,25 @@ use std::str;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use anyhow::bail;
 use cargo_credential::Operation;
 use cargo_util::collections::HashSet;
 use cargo_util::paths;
+use cargo_util::registry::make_dep_path;
+use cargo_util_schemas::index::SignedConfig;
 use futures::lock::Mutex;
 use http::HeaderName;
 use http::HeaderValue;
 use http::Response;
+use merkle_store::ContentHash;
+use merkle_store::MerkleStore;
+use merkle_store::TreeParameters;
+use merkle_store::TreeReader;
 use tracing::debug;
 use tracing::trace;
 use tracing::warn;
+use tuffet::pouf::Json;
+use tuffet::pouf::Pouf as _;
 use url::Url;
 
 use crate::sources::registry::LoadResponse;
@@ -27,6 +36,7 @@ use crate::sources::registry::MaybeLock;
 use crate::sources::registry::RegistryConfig;
 use crate::sources::registry::RegistryData;
 use crate::sources::registry::download;
+use crate::sources::registry::index::CacheManager;
 use crate::util::Filesystem;
 use crate::util::GlobalContext;
 use crate::util::IntoUrl;
@@ -48,6 +58,56 @@ const ETAG: &'static str = "etag";
 const LAST_MODIFIED: &'static str = "last-modified";
 
 const UNKNOWN: &'static str = "Unknown";
+
+/// Registry configuration with its signed values applied.
+#[derive(Clone)]
+struct LoadedConfig {
+    config: RegistryConfig,
+    /// Root of the Merkle tree holding the index, if the config is signed.
+    merkle_root: Option<ContentHash>,
+}
+
+impl LoadedConfig {
+    /// Parses the signed part of `config`, if any, and applies its values
+    /// over the unsigned ones.
+    // TODO: verify the signatures against keys fetched through TUF.
+    fn new(mut config: RegistryConfig) -> CargoResult<LoadedConfig> {
+        let Some(envelope) = &config.signed else {
+            return Ok(LoadedConfig {
+                config,
+                merkle_root: None,
+            });
+        };
+        let signed = Json::decode::<SignedConfig>(&serde_json::to_vec(envelope)?)
+            .map_err(|e| anyhow::format_err!("invalid signed config.json: {e}"))?
+            .signed;
+        if signed.type_ != SignedConfig::TYPE {
+            bail!(
+                "signed config.json has `_type` `{}`, expected `{}`",
+                signed.type_,
+                SignedConfig::TYPE
+            );
+        }
+        let data = signed.data;
+        let root = &data.merkle.root;
+        let merkle_root = root
+            .parse()
+            .with_context(|| format!("invalid merkle root `{root}` in config.json"))?;
+        if let Some(dl) = data.dl {
+            config.dl = dl;
+        }
+        if data.api.is_some() {
+            config.api = data.api;
+        }
+        if let Some(auth_required) = data.auth_required {
+            config.auth_required = auth_required;
+        }
+        Ok(LoadedConfig {
+            config,
+            merkle_root: Some(merkle_root),
+        })
+    }
+}
 
 /// A registry served by the HTTP-based registry API.
 ///
@@ -71,10 +131,10 @@ pub struct HttpRegistry<'gctx> {
     name: InternedString,
 
     /// Cached registry configuration.
-    registry_config: Mutex<Option<RegistryConfig>>,
+    registry_config: Mutex<Option<LoadedConfig>>,
 
     /// Backend used for making network requests.
-    inner: HttpBackend<'gctx>,
+    merkle: MerkleStore<HttpBackend<'gctx>>,
 }
 
 impl<'gctx> HttpRegistry<'gctx> {
@@ -90,25 +150,33 @@ impl<'gctx> HttpRegistry<'gctx> {
         Ok(HttpRegistry {
             name: name.into(),
             registry_config: Mutex::new(None),
-            inner: HttpBackend::new(source_id, gctx, name)?,
+            // Tree parameters only affect writes, and this store is read-only.
+            merkle: MerkleStore::new(
+                HttpBackend::new(source_id, gctx, name)?,
+                10,
+                TreeParameters {
+                    depth: 0,
+                    breadth: 0,
+                },
+            ),
         })
     }
 
     fn inner(&self) -> &HttpBackend<'gctx> {
-        &self.inner
+        self.merkle.backend()
     }
 
     /// Get the registry configuration from either cache or remote.
     async fn config(&self) -> CargoResult<RegistryConfig> {
-        let Some(config) = self.config_opt().await? else {
+        let Some(loaded) = self.config_opt().await? else {
             return Err(anyhow::anyhow!("config.json not found"));
         };
-        Ok(config)
+        Ok(loaded.config)
     }
 
     /// Get the registry configuration from either cache or remote.
     /// Returns None if the config is not available.
-    async fn config_opt(&self) -> CargoResult<Option<RegistryConfig>> {
+    async fn config_opt(&self) -> CargoResult<Option<LoadedConfig>> {
         let mut config = self.registry_config.lock().await;
         if let Some(config) = &*config
             && self.inner().is_fresh(RegistryConfig::NAME)
@@ -121,14 +189,16 @@ impl<'gctx> HttpRegistry<'gctx> {
         }
     }
 
-    async fn config_opt_inner(&self) -> CargoResult<Option<RegistryConfig>> {
+    async fn config_opt_inner(&self) -> CargoResult<Option<LoadedConfig>> {
         debug!("loading config");
         let index_path = self.assert_index_locked(&self.inner().index_cache_path);
         let config_json_path = index_path.join(RegistryConfig::NAME);
         if self.inner().is_fresh(RegistryConfig::NAME)
             && let Some(config) = self.config_from_filesystem()
+            // If the cached copy is invalid, fetch a fresh one.
+            && let Ok(loaded) = LoadedConfig::new(config)
         {
-            return Ok(Some(config.clone()));
+            return Ok(Some(loaded));
         }
 
         // Check if there's a cached config that says auth is required.
@@ -163,13 +233,14 @@ impl<'gctx> HttpRegistry<'gctx> {
                 index_version: _,
             } => {
                 trace!("config loaded");
-                let config = Some(serde_json::from_slice(&raw_data)?);
+                let config = serde_json::from_slice(&raw_data)?;
+                let loaded = LoadedConfig::new(config)?;
                 if paths::create_dir_all(&config_json_path.parent().unwrap()).is_ok() {
                     if let Err(e) = fs::write(&config_json_path, &raw_data) {
                         tracing::debug!("failed to write config.json cache: {}", e);
                     }
                 }
-                Ok(config)
+                Ok(Some(loaded))
             }
             LoadResponse::NotFound => Ok(None),
             LoadResponse::CacheValid => Err(crate::util::internal(
@@ -199,15 +270,16 @@ impl<'gctx> HttpRegistry<'gctx> {
 
     async fn sparse_fetch(
         &self,
-        path: &str,
+        name: &str,
         index_version: Option<&str>,
     ) -> CargoResult<LoadResponse> {
+        let path = make_dep_path(&name, false);
         if let Some(index_version) = index_version {
             trace!("local cache of {path} is available at version `{index_version}`",);
             if self.inner().is_fresh(&path) {
                 return Ok(LoadResponse::CacheValid);
             }
-        } else if self.inner().fresh.borrow().contains(path) {
+        } else if self.inner().fresh.borrow().contains(&path) {
             // We have no cached copy of this file, and we already downloaded it.
             debug!("cache did not contain previously downloaded file {path}",);
             return Ok(LoadResponse::NotFound);
@@ -233,6 +305,52 @@ impl<'gctx> HttpRegistry<'gctx> {
                 });
         let index_version = index_version.as_ref().map(|(k, v)| (k, v));
         self.inner().fetch_uncached(&path, index_version).await
+    }
+
+    async fn merkle_fetch(
+        &self,
+        name: &str,
+        index_version: Option<&str>,
+        root: ContentHash,
+    ) -> CargoResult<LoadResponse> {
+        self.inner().gctx.shell().status("Signed", root)?;
+        // The root changes whenever a newer config.json is loaded.
+        if self.merkle.root() != Some(root) {
+            self.merkle.set_root(root).await;
+        }
+
+        // Fetch the file
+        let response = async {
+            if let Some(hash) = self.merkle.get_file_hash(name).await? {
+                if index_version == Some(&hash.to_string()) {
+                    Ok(LoadResponse::CacheValid)
+                } else {
+                    let raw_data = self.merkle.get_file_by_hash(&hash).await?;
+                    Ok(LoadResponse::Data {
+                        raw_data,
+                        index_version: Some(hash.to_string()),
+                    })
+                }
+            } else {
+                Ok(LoadResponse::NotFound)
+            }
+        }
+        .await;
+
+        match response {
+            Ok(ok) => Ok(ok),
+            // Rewrite NotFound errors into LoadResponse::NotFound if we're in offline mode.
+            // In normal (online) operation, these errors would indicate the server is misbehaving
+            // by not returning files that are known to exist. But in offline mode, we just don't
+            // have them cached.
+            Err(merkle_store::Error::NotFound { .. }) if self.inner().offline() => {
+                Ok(LoadResponse::NotFound)
+            }
+            // The backend error type is anyhow::Error, so we can pass it through.
+            Err(merkle_store::Error::Backend(e)) => Err(e),
+            // Convert any other errors to anyhow.
+            Err(e) => Err(anyhow::anyhow!(e)),
+        }
     }
 }
 
@@ -269,21 +387,22 @@ impl<'gctx> RegistryData for HttpRegistry<'gctx> {
     async fn load(
         &self,
         _root: &Path,
-        path: &Path,
+        name: &str,
         index_version: Option<&str>,
     ) -> CargoResult<LoadResponse> {
         // Ensure the config is loaded.
-        let Some(config) = self.config_opt().await? else {
+        let Some(loaded) = self.config_opt().await? else {
             return Ok(LoadResponse::NotFound);
         };
         self.inner()
             .auth_required
-            .update(|v| v || config.auth_required);
+            .update(|v| v || loaded.config.auth_required);
 
-        let path = path
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("non UTF8 path: {}", path.display()))?;
-        self.sparse_fetch(path, index_version).await
+        if let Some(root) = loaded.merkle_root {
+            self.merkle_fetch(name, index_version, root).await
+        } else {
+            self.sparse_fetch(name, index_version).await
+        }
     }
 
     async fn config(&self) -> CargoResult<Option<RegistryConfig>> {
@@ -343,6 +462,9 @@ struct HttpBackend<'gctx> {
 
     /// Path to the cache of `.crate` files (`$CARGO_HOME/registry/cache/$REG-HASH`).
     crate_cache_path: Filesystem,
+
+    /// Merkle tree cache.
+    index_cache: CacheManager<'gctx>,
 
     /// The unique identifier of this registry source.
     source_id: SourceId,
@@ -405,6 +527,7 @@ impl<'gctx> HttpBackend<'gctx> {
         Ok(HttpBackend {
             index_cache_path: index_cache_path.clone(),
             crate_cache_path: gctx.registry_cache_path().join(name),
+            index_cache: CacheManager::new(index_cache_path, gctx),
             source_id,
             gctx,
             url,
@@ -645,5 +768,41 @@ impl<'gctx> HttpBackend<'gctx> {
             progress.print_now(&format!("{complete} complete; {pending} pending"))?;
         }
         Ok(())
+    }
+}
+
+impl TreeReader for HttpBackend<'_> {
+    type Error = anyhow::Error;
+
+    async fn read(
+        &self,
+        hash: &ContentHash,
+        is_data: bool,
+    ) -> Result<Option<Vec<u8>>, Self::Error> {
+        let hash = hash.to_string();
+        if !is_data && let Some(raw_data) = self.index_cache.get(&hash) {
+            return Ok(Some(raw_data));
+        }
+
+        let path = if is_data {
+            &format!("merkle/data/{hash}")
+        } else {
+            &format!("merkle/tree/{hash}")
+        };
+
+        let response = match self.fetch_uncached(&path, None).await? {
+            LoadResponse::CacheValid => unreachable!(),
+            LoadResponse::NotFound => None,
+            LoadResponse::Data {
+                raw_data,
+                index_version: _,
+            } => Some(raw_data),
+        };
+
+        if !is_data && let Some(raw_data) = &response {
+            self.index_cache.put(&hash, raw_data);
+        }
+
+        Ok(response)
     }
 }

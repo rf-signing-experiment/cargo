@@ -341,6 +341,62 @@ pub struct RegistryConfig {
     /// [RFC 3139]: https://rust-lang.github.io/rfcs/3139-cargo-alternative-registry-auth.html
     #[serde(default)]
     pub auth_required: bool,
+
+    /// Optional TUF-style signed envelope (`{ "signatures": [...], "signed": ... }`)
+    /// whose `signed` payload is a [`SignedConfig`].
+    ///
+    /// This is unverified data. It must be checked against a trusted key
+    /// before the payload is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<serde_json::Value>,
+}
+
+/// The `signed` payload of the envelope in [`RegistryConfig::signed`].
+#[derive(Deserialize, Serialize, Debug, Clone)]
+pub struct SignedConfig {
+    /// Document type. Must be [`SignedConfig::TYPE`].
+    #[serde(rename = "_type")]
+    pub type_: String,
+
+    /// Monotonically increasing version, used to reject rollback to an
+    /// older signed config.
+    pub version: u64,
+
+    /// RFC 3339 time after which this signed config must no longer be trusted.
+    pub expires: jiff::Timestamp,
+
+    /// The signed values.
+    pub data: SignedConfigData,
+}
+
+impl SignedConfig {
+    /// The `_type` of a [`SignedConfig`].
+    pub const TYPE: &'static str = "cargo-registry";
+}
+
+/// The signed values of a [`SignedConfig`]. Fields that are set override
+/// the matching unsigned fields of [`RegistryConfig`].
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(rename_all = "kebab-case")]
+pub struct SignedConfigData {
+    /// The Merkle tree holding the index files.
+    pub merkle: SignedMerkle,
+
+    /// Overrides [`RegistryConfig::dl`].
+    pub dl: Option<String>,
+
+    /// Overrides [`RegistryConfig::api`].
+    pub api: Option<String>,
+
+    /// Overrides [`RegistryConfig::auth_required`].
+    pub auth_required: Option<bool>,
+}
+
+/// The Merkle tree of a [`SignedConfigData`].
+#[derive(Deserialize, Serialize, Debug, Clone)]
+pub struct SignedMerkle {
+    /// Hex-encoded root hash: a size class byte followed by the SHA-256.
+    pub root: String,
 }
 
 impl RegistryConfig {

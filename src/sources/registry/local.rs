@@ -6,6 +6,7 @@ use std::io::SeekFrom;
 use std::io::{self, prelude::*};
 use std::path::Path;
 
+use cargo_util::registry::make_dep_path;
 use cargo_util::{Sha256, paths};
 
 use crate::sources::registry::{LoadResponse, MaybeLock, RegistryConfig, RegistryData};
@@ -133,9 +134,10 @@ impl<'gctx> RegistryData for LocalRegistry<'gctx> {
     async fn load(
         &self,
         root: &Path,
-        path: &Path,
+        name: &str,
         _index_version: Option<&str>,
     ) -> CargoResult<LoadResponse> {
+        let path = make_dep_path(&name, false);
         if !self.updated.get() {
             self.update()?;
         }
