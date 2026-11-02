@@ -129,10 +129,10 @@ Each new feature described below should explain how to use it.
     * [`cargo config`](#cargo-config) --- Adds a new subcommand for viewing config files.
 * Registries
     * [publish-timeout](#publish-timeout) --- Controls the timeout between uploading the crate and being available in the index
+    * [tuf](#tuf) --- Verifies signed sparse registry indexes using TUF.
 * Other
     * [gitoxide](#gitoxide) --- Use `gitoxide` instead of `git2` for a set of operations.
     * [script](#script) --- Enable support for single-file `.rs` packages.
-    * [reqwest](#reqwest) --- Use `reqwest` as the HTTP backend instead of `curl`.
     * [native-completions](#native-completions) --- Move cargo shell completions to native completions.
     * [Package message format](#package-message-format) --- Message format for `cargo package`.
     * [`fix-edition`](#fix-edition) --- A permanently unstable edition migration helper.
@@ -1370,16 +1370,19 @@ It requires the `-Zpublish-timeout` command-line options to be set.
 timeout = 300  # in seconds
 ```
 
-## reqwest
 
-* Tracking Issue: None
+## tuf
 
-The `-Zreqwest` flag is reserved for using [`reqwest`](https://crates.io/crates/reqwest)
-as Cargo's HTTP backend instead of `curl`. It currently has no effect.
+The `-Ztuf` flag verifies sparse registries that sign their `config.json`.
 
-```sh
-cargo +nightly -Zreqwest fetch
-```
+Such a registry adds a `signed` envelope to `config.json`, signed by keys that
+are distributed through a [TUF](https://theupdateframework.io/) repository
+served below the registry URL, at `tuf/metadata/` and `tuf/targets/`. The
+signed values include the root of a Merkle tree, and Cargo then fetches and
+verifies index files through that tree.
+
+The first time Cargo sees a signed registry it trusts the registry's
+`1.root.json`. From then on, the registry's `config.json` must be signed.
 
 ## `cargo config`
 

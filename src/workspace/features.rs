@@ -920,6 +920,7 @@ unstable_cli_options!(
     skip_rustdoc_fingerprint: bool,
     target_applies_to_host: bool = ("Enable the `target-applies-to-host` key in the .cargo/config.toml file"),
     term_graphics: bool = ("Enable the `term.graphics` key in the .cargo/config.toml file"),
+    tuf: bool = ("Verify sparse registries that sign their `config.json`, using keys from the registry's TUF repository"),
     unstable_options: bool = ("Allow the usage of unstable options"),
     version_availability: bool = ("Respect the `availability` field for version resolution"),
 );
@@ -1467,7 +1468,6 @@ impl CliUnstable {
             "profile-hint-mostly-unused" => self.profile_hint_mostly_unused = parse_empty(k, v)?,
             "profile-rustflags" => self.profile_rustflags = parse_empty(k, v)?,
             "publish-timeout" => self.publish_timeout = parse_empty(k, v)?,
-            "reqwest" => self.reqwest = parse_empty(k, v)?,
             "root-dir" => self.root_dir = v.map(|v| v.into()),
             "rustc-unicode" => self.rustc_unicode = parse_empty(k, v)?,
             "rustdoc-depinfo" => self.rustdoc_depinfo = parse_empty(k, v)?,
@@ -1482,6 +1482,7 @@ impl CliUnstable {
             "skip-rustdoc-fingerprint" => self.skip_rustdoc_fingerprint = parse_empty(k, v)?,
             "script" => self.script = parse_empty(k, v)?,
             "target-applies-to-host" => self.target_applies_to_host = parse_empty(k, v)?,
+            "tuf" => self.tuf = parse_empty(k, v)?,
             "panic-immediate-abort" => self.panic_immediate_abort = parse_empty(k, v)?,
             "term-graphics" => self.term_graphics = parse_empty(k, v)?,
             "unstable-options" => self.unstable_options = parse_empty(k, v)?,

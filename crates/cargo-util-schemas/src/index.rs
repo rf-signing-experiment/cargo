@@ -342,17 +342,45 @@ pub struct RegistryConfig {
     #[serde(default)]
     pub auth_required: bool,
 
-    /// Optional TUF-style signed envelope (`{ "signatures": [...], "signed": ... }`)
-    /// whose `signed` payload is a [`SignedConfig`].
+    /// Optional signed values, which override the unsigned ones.
     ///
     /// This is unverified data. It must be checked against a trusted key
-    /// before the payload is used.
+    /// before it is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed: Option<serde_json::Value>,
+    pub signed: Option<SignedEnvelope>,
 }
 
-/// The `signed` payload of the envelope in [`RegistryConfig::signed`].
+/// A TUF-style envelope: a [`SignedConfig`] and signatures over its
+/// canonical JSON.
 #[derive(Deserialize, Serialize, Debug, Clone)]
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
+pub struct SignedEnvelope {
+    /// Signatures over the canonical JSON of [`SignedEnvelope::signed`].
+    pub signatures: Vec<EnvelopeSignature>,
+
+    /// The signed payload, a [`SignedConfig`].
+    ///
+    /// It is kept as received, so that signatures can be checked over all of
+    /// it, including fields this version of Cargo does not know. Decode it
+    /// only after the signatures check out.
+    #[cfg_attr(feature = "unstable-schema", schemars(with = "SignedConfig"))]
+    pub signed: serde_json::Value,
+}
+
+/// A signature in a [`SignedEnvelope`].
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
+pub struct EnvelopeSignature {
+    /// ID of the signing key. Only a label used to look up the key.
+    pub keyid: String,
+
+    /// Hex-encoded signature.
+    pub sig: String,
+}
+
+/// The payload of a [`SignedEnvelope`].
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
 pub struct SignedConfig {
     /// Document type. Must be [`SignedConfig::TYPE`].
     #[serde(rename = "_type")]
@@ -363,6 +391,7 @@ pub struct SignedConfig {
     pub version: u64,
 
     /// RFC 3339 time after which this signed config must no longer be trusted.
+    #[cfg_attr(feature = "unstable-schema", schemars(with = "String"))]
     pub expires: jiff::Timestamp,
 
     /// The signed values.
@@ -378,6 +407,7 @@ impl SignedConfig {
 /// the matching unsigned fields of [`RegistryConfig`].
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
 pub struct SignedConfigData {
     /// The Merkle tree holding the index files.
     pub merkle: SignedMerkle,
@@ -394,6 +424,7 @@ pub struct SignedConfigData {
 
 /// The Merkle tree of a [`SignedConfigData`].
 #[derive(Deserialize, Serialize, Debug, Clone)]
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
 pub struct SignedMerkle {
     /// Hex-encoded root hash: a size class byte followed by the SHA-256.
     pub root: String,

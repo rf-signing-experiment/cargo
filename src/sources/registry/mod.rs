@@ -404,6 +404,7 @@ pub(crate) mod index;
 pub use index::IndexSummary;
 mod git_remote;
 mod local;
+mod tuf;
 
 /// Generates a unique name for [`SourceId`] to have a unique path to put their
 /// index files.

@@ -27,8 +27,6 @@ use merkle_store::TreeReader;
 use tracing::debug;
 use tracing::trace;
 use tracing::warn;
-use tuffet::pouf::Json;
-use tuffet::pouf::Pouf as _;
 use url::Url;
 
 use crate::sources::registry::LoadResponse;
@@ -37,6 +35,7 @@ use crate::sources::registry::RegistryConfig;
 use crate::sources::registry::RegistryData;
 use crate::sources::registry::download;
 use crate::sources::registry::index::CacheManager;
+use crate::sources::registry::tuf::TufDir;
 use crate::util::Filesystem;
 use crate::util::GlobalContext;
 use crate::util::IntoUrl;
@@ -65,48 +64,6 @@ struct LoadedConfig {
     config: RegistryConfig,
     /// Root of the Merkle tree holding the index, if the config is signed.
     merkle_root: Option<ContentHash>,
-}
-
-impl LoadedConfig {
-    /// Parses the signed part of `config`, if any, and applies its values
-    /// over the unsigned ones.
-    // TODO: verify the signatures against keys fetched through TUF.
-    fn new(mut config: RegistryConfig) -> CargoResult<LoadedConfig> {
-        let Some(envelope) = &config.signed else {
-            return Ok(LoadedConfig {
-                config,
-                merkle_root: None,
-            });
-        };
-        let signed = Json::decode::<SignedConfig>(&serde_json::to_vec(envelope)?)
-            .map_err(|e| anyhow::format_err!("invalid signed config.json: {e}"))?
-            .signed;
-        if signed.type_ != SignedConfig::TYPE {
-            bail!(
-                "signed config.json has `_type` `{}`, expected `{}`",
-                signed.type_,
-                SignedConfig::TYPE
-            );
-        }
-        let data = signed.data;
-        let root = &data.merkle.root;
-        let merkle_root = root
-            .parse()
-            .with_context(|| format!("invalid merkle root `{root}` in config.json"))?;
-        if let Some(dl) = data.dl {
-            config.dl = dl;
-        }
-        if data.api.is_some() {
-            config.api = data.api;
-        }
-        if let Some(auth_required) = data.auth_required {
-            config.auth_required = auth_required;
-        }
-        Ok(LoadedConfig {
-            config,
-            merkle_root: Some(merkle_root),
-        })
-    }
 }
 
 /// A registry served by the HTTP-based registry API.
@@ -196,7 +153,7 @@ impl<'gctx> HttpRegistry<'gctx> {
         if self.inner().is_fresh(RegistryConfig::NAME)
             && let Some(config) = self.config_from_filesystem()
             // If the cached copy is invalid, fetch a fresh one.
-            && let Ok(loaded) = LoadedConfig::new(config)
+            && let Ok(loaded) = self.verify_config(config, false).await
         {
             return Ok(Some(loaded));
         }
@@ -234,7 +191,7 @@ impl<'gctx> HttpRegistry<'gctx> {
             } => {
                 trace!("config loaded");
                 let config = serde_json::from_slice(&raw_data)?;
-                let loaded = LoadedConfig::new(config)?;
+                let loaded = self.verify_config(config, true).await?;
                 if paths::create_dir_all(&config_json_path.parent().unwrap()).is_ok() {
                     if let Err(e) = fs::write(&config_json_path, &raw_data) {
                         tracing::debug!("failed to write config.json cache: {}", e);
@@ -247,6 +204,101 @@ impl<'gctx> HttpRegistry<'gctx> {
                 "config.json is never stored in the index cache",
             )),
         }
+    }
+
+    /// Verifies the signed part of `config`, if any, with the keys from the
+    /// registry's TUF repository, and applies its values over the unsigned
+    /// ones. Without `-Ztuf`, the signed part is ignored.
+    ///
+    /// With `update`, refreshes the TUF metadata first. Otherwise uses the
+    /// keys verified last time, without network access.
+    async fn verify_config(
+        &self,
+        mut config: RegistryConfig,
+        update: bool,
+    ) -> CargoResult<LoadedConfig> {
+        let inner = self.inner();
+        if !inner.gctx.cli_unstable().tuf {
+            return Ok(LoadedConfig {
+                config,
+                merkle_root: None,
+            });
+        }
+        let index_path = self.assert_index_locked(&inner.index_cache_path);
+        let tuf = TufDir::new(index_path.join(".tuf"));
+        let Some(envelope) = config.signed.clone() else {
+            // Removing `signed` must not bypass verification.
+            if tuf.is_pinned() {
+                bail!("config.json is not signed, but this registry has used TUF before");
+            }
+            return Ok(LoadedConfig {
+                config,
+                merkle_root: None,
+            });
+        };
+        let trusted = if update {
+            tuf.update_keys(
+                inner.gctx.http_async()?,
+                &inner.url,
+                inner.authorization()?,
+                inner.gctx.invocation_time(),
+            )
+            .await
+            .context("failed to update TUF metadata")?
+        } else {
+            tuf.cached_keys()?
+        };
+        trusted
+            .verify(&envelope.signatures, &envelope.signed)
+            .context("failed to verify the signature of config.json")?;
+        let signed: SignedConfig =
+            serde_json::from_value(envelope.signed).context("invalid signed config.json")?;
+
+        // Only look at the payload after the signatures check out.
+        if signed.type_ != SignedConfig::TYPE {
+            bail!(
+                "signed config.json has `_type` `{}`, expected `{}`",
+                signed.type_,
+                SignedConfig::TYPE
+            );
+        }
+        let version_path = tuf.path("signed-config-version");
+        let seen: u64 = fs::read_to_string(&version_path)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if signed.version < seen {
+            bail!(
+                "signed config.json version {} is older than {seen}",
+                signed.version
+            );
+        }
+        // An expired config can't be refreshed while offline, so allow it.
+        if !inner.offline() && signed.expires <= inner.gctx.invocation_time() {
+            bail!("signed config.json expired at {}", signed.expires);
+        }
+        if signed.version > seen {
+            let _ = paths::write(&version_path, signed.version.to_string());
+        }
+
+        let data = signed.data;
+        let root = &data.merkle.root;
+        let merkle_root = root
+            .parse()
+            .with_context(|| format!("invalid merkle root `{root}` in config.json"))?;
+        if let Some(dl) = data.dl {
+            config.dl = dl;
+        }
+        if data.api.is_some() {
+            config.api = data.api;
+        }
+        if let Some(auth_required) = data.auth_required {
+            config.auth_required = auth_required;
+        }
+        Ok(LoadedConfig {
+            config,
+            merkle_root: Some(merkle_root),
+        })
     }
 
     /// Get the cached registry configuration from the filesystem, if it exists.
@@ -553,6 +605,23 @@ impl<'gctx> HttpBackend<'gctx> {
         format!("{}{}", self.url, path)
     }
 
+    /// The `Authorization` header value for requests, if the registry
+    /// requires authentication.
+    fn authorization(&self) -> CargoResult<Option<String>> {
+        if !self.auth_required.get() {
+            return Ok(None);
+        }
+        let authorization = auth::auth_token(
+            self.gctx,
+            &self.source_id,
+            self.login_url.borrow().clone().as_ref(),
+            Operation::Read,
+            self.auth_error_headers.borrow().clone(),
+            true,
+        )?;
+        Ok(Some(authorization))
+    }
+
     /// Setup the necessary works before the first fetch gets started.
     ///
     /// This is a no-op if called more than one time.
@@ -644,15 +713,7 @@ impl<'gctx> HttpBackend<'gctx> {
             request = request.header(k, v);
         }
 
-        if self.auth_required.get() {
-            let authorization = auth::auth_token(
-                self.gctx,
-                &self.source_id,
-                self.login_url.borrow().clone().as_ref(),
-                Operation::Read,
-                self.auth_error_headers.borrow().clone(),
-                true,
-            )?;
+        if let Some(authorization) = self.authorization()? {
             request = request.header(http::header::AUTHORIZATION, authorization);
             trace!(target: "network", "including authorization for {}", full_url);
         }
