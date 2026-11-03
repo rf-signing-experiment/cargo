@@ -20,11 +20,18 @@
       "type": "boolean",
       "default": false
     },
+    "signatures": {
+      "description": "Signatures over the canonical JSON of [`RegistryConfig::signed`].\n\nTogether with `signed`, this makes `config.json` a TUF-style envelope\nwhose other fields are unsigned.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EnvelopeSignature"
+      }
+    },
     "signed": {
-      "description": "Optional signed values, which override the unsigned ones.\n\nThis is unverified data. It must be checked against a trusted key\nbefore it is used.",
+      "description": "Optional signed values, a [`SignedConfig`], which override the\nunsigned ones.\n\nThis is unverified data. It is kept as received, so that signatures\ncan be checked over all of it, including fields this version of Cargo\ndoes not know. Decode it only after the signatures check out.",
       "anyOf": [
         {
-          "$ref": "#/$defs/SignedEnvelope"
+          "$ref": "#/$defs/SignedConfig"
         },
         {
           "type": "null"
@@ -36,29 +43,8 @@
     "dl"
   ],
   "$defs": {
-    "SignedEnvelope": {
-      "description": "A TUF-style envelope: a [`SignedConfig`] and signatures over its\ncanonical JSON.",
-      "type": "object",
-      "properties": {
-        "signatures": {
-          "description": "Signatures over the canonical JSON of [`SignedEnvelope::signed`].",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/EnvelopeSignature"
-          }
-        },
-        "signed": {
-          "description": "The signed payload, a [`SignedConfig`].\n\nIt is kept as received, so that signatures can be checked over all of\nit, including fields this version of Cargo does not know. Decode it\nonly after the signatures check out.",
-          "$ref": "#/$defs/SignedConfig"
-        }
-      },
-      "required": [
-        "signatures",
-        "signed"
-      ]
-    },
     "EnvelopeSignature": {
-      "description": "A signature in a [`SignedEnvelope`].",
+      "description": "A signature in [`RegistryConfig::signatures`].",
       "type": "object",
       "properties": {
         "keyid": {
@@ -76,7 +62,7 @@
       ]
     },
     "SignedConfig": {
-      "description": "The payload of a [`SignedEnvelope`].",
+      "description": "The payload of [`RegistryConfig::signed`].",
       "type": "object",
       "properties": {
         "_type": {
@@ -143,13 +129,13 @@
       "description": "The Merkle tree of a [`SignedConfigData`].",
       "type": "object",
       "properties": {
-        "root": {
+        "sha256": {
           "description": "Hex-encoded root hash: a size class byte followed by the SHA-256.",
           "type": "string"
         }
       },
       "required": [
-        "root"
+        "sha256"
       ]
     }
   }

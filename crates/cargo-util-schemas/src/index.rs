@@ -342,32 +342,25 @@ pub struct RegistryConfig {
     #[serde(default)]
     pub auth_required: bool,
 
-    /// Optional signed values, which override the unsigned ones.
+    /// Signatures over the canonical JSON of [`RegistryConfig::signed`].
     ///
-    /// This is unverified data. It must be checked against a trusted key
-    /// before it is used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed: Option<SignedEnvelope>,
-}
-
-/// A TUF-style envelope: a [`SignedConfig`] and signatures over its
-/// canonical JSON.
-#[derive(Deserialize, Serialize, Debug, Clone)]
-#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
-pub struct SignedEnvelope {
-    /// Signatures over the canonical JSON of [`SignedEnvelope::signed`].
+    /// Together with `signed`, this makes `config.json` a TUF-style envelope
+    /// whose other fields are unsigned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<EnvelopeSignature>,
 
-    /// The signed payload, a [`SignedConfig`].
+    /// Optional signed values, a [`SignedConfig`], which override the
+    /// unsigned ones.
     ///
-    /// It is kept as received, so that signatures can be checked over all of
-    /// it, including fields this version of Cargo does not know. Decode it
-    /// only after the signatures check out.
-    #[cfg_attr(feature = "unstable-schema", schemars(with = "SignedConfig"))]
-    pub signed: serde_json::Value,
+    /// This is unverified data. It is kept as received, so that signatures
+    /// can be checked over all of it, including fields this version of Cargo
+    /// does not know. Decode it only after the signatures check out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "unstable-schema", schemars(with = "Option<SignedConfig>"))]
+    pub signed: Option<serde_json::Value>,
 }
 
-/// A signature in a [`SignedEnvelope`].
+/// A signature in [`RegistryConfig::signatures`].
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
 pub struct EnvelopeSignature {
@@ -378,7 +371,7 @@ pub struct EnvelopeSignature {
     pub sig: String,
 }
 
-/// The payload of a [`SignedEnvelope`].
+/// The payload of [`RegistryConfig::signed`].
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
 pub struct SignedConfig {
@@ -427,7 +420,7 @@ pub struct SignedConfigData {
 #[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
 pub struct SignedMerkle {
     /// Hex-encoded root hash: a size class byte followed by the SHA-256.
-    pub root: String,
+    pub sha256: String,
 }
 
 impl RegistryConfig {

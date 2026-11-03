@@ -224,9 +224,8 @@ impl<'gctx> HttpRegistry<'gctx> {
                 merkle_root: None,
             });
         }
-        let index_path = self.assert_index_locked(&inner.index_cache_path);
-        let tuf = TufDir::new(index_path.join(".tuf"));
-        let Some(envelope) = config.signed.clone() else {
+        let tuf = inner.tuf_dir();
+        let Some(signed) = config.signed.clone() else {
             // Removing `signed` must not bypass verification.
             if tuf.is_pinned() {
                 bail!("config.json is not signed, but this registry has used TUF before");
@@ -249,10 +248,10 @@ impl<'gctx> HttpRegistry<'gctx> {
             tuf.cached_keys()?
         };
         trusted
-            .verify(&envelope.signatures, &envelope.signed)
+            .verify(&config.signatures, &signed)
             .context("failed to verify the signature of config.json")?;
         let signed: SignedConfig =
-            serde_json::from_value(envelope.signed).context("invalid signed config.json")?;
+            serde_json::from_value(signed).context("invalid signed config.json")?;
 
         // Only look at the payload after the signatures check out.
         if signed.type_ != SignedConfig::TYPE {
@@ -262,14 +261,16 @@ impl<'gctx> HttpRegistry<'gctx> {
                 SignedConfig::TYPE
             );
         }
-        let version_path = tuf.path("signed-config-version");
-        let seen: u64 = fs::read_to_string(&version_path)
-            .ok()
-            .and_then(|v| v.parse().ok())
+        // The cached config.json is the last one accepted: it is only
+        // replaced after a new one passes these checks.
+        let latest_local_version = self
+            .config_from_filesystem()
+            .and_then(|c| c.signed)
+            .and_then(|s| s.get("version")?.as_u64())
             .unwrap_or(0);
-        if signed.version < seen {
+        if signed.version < latest_local_version {
             bail!(
-                "signed config.json version {} is older than {seen}",
+                "signed config.json version {} is older than {latest_local_version}",
                 signed.version
             );
         }
@@ -277,12 +278,8 @@ impl<'gctx> HttpRegistry<'gctx> {
         if !inner.offline() && signed.expires <= inner.gctx.invocation_time() {
             bail!("signed config.json expired at {}", signed.expires);
         }
-        if signed.version > seen {
-            let _ = paths::write(&version_path, signed.version.to_string());
-        }
-
         let data = signed.data;
-        let root = &data.merkle.root;
+        let root = &data.merkle.sha256;
         let merkle_root = root
             .parse()
             .with_context(|| format!("invalid merkle root `{root}` in config.json"))?;
@@ -365,7 +362,6 @@ impl<'gctx> HttpRegistry<'gctx> {
         index_version: Option<&str>,
         root: ContentHash,
     ) -> CargoResult<LoadResponse> {
-        self.inner().gctx.shell().status("Signed", root)?;
         // The root changes whenever a newer config.json is loaded.
         if self.merkle.root() != Some(root) {
             self.merkle.set_root(root).await;
@@ -620,6 +616,14 @@ impl<'gctx> HttpBackend<'gctx> {
             true,
         )?;
         Ok(Some(authorization))
+    }
+
+    /// The TUF client state of this registry.
+    fn tuf_dir(&self) -> TufDir {
+        let index_path = self
+            .gctx
+            .assert_package_cache_locked(CacheLockMode::DownloadExclusive, &self.index_cache_path);
+        TufDir::new(index_path.join(".tuf"))
     }
 
     /// Setup the necessary works before the first fetch gets started.

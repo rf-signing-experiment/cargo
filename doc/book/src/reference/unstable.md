@@ -1375,8 +1375,9 @@ timeout = 300  # in seconds
 
 The `-Ztuf` flag verifies sparse registries that sign their `config.json`.
 
-Such a registry adds a `signed` envelope to `config.json`, signed by keys that
-are distributed through a [TUF](https://theupdateframework.io/) repository
+Such a registry adds `signed` and `signatures` fields to `config.json`, making
+it a TUF-style envelope. The signatures are made by keys that are distributed
+through a [TUF](https://theupdateframework.io/) repository
 served below the registry URL, at `tuf/metadata/` and `tuf/targets/`. The
 signed values include the root of a Merkle tree, and Cargo then fetches and
 verifies index files through that tree.

@@ -2,7 +2,7 @@
 //! sign `config.json`.
 //!
 //! The repository is served below the registry URL, at `tuf/metadata/` and
-//! `tuf/targets/`. Its `config-keys.json` target lists the keys trusted to
+//! `tuf/targets/`. Its `crates/trusted-keys.json` target lists the keys trusted to
 //! sign `config.json`, in TUF's key format:
 //!
 //! ```json
@@ -20,7 +20,7 @@
 //!
 //! Local state lives in one directory per registry:
 //! - `metadata/`: the trusted TUF metadata.
-//! - `config-keys.json`: the key file, as last verified through TUF.
+//! - `keys.json`: the key file, as last verified through TUF.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -51,7 +51,7 @@ use crate::util::errors::CargoResult;
 use crate::util::network::http_async;
 
 /// The target holding the [`TrustedKeys`].
-const KEYS_TARGET: &str = "config-keys.json";
+const KEYS_TARGET: &str = "crates/trusted-keys.json";
 
 /// Keys trusted to sign `config.json`.
 #[derive(Deserialize)]
@@ -106,12 +106,7 @@ impl TufDir {
     }
 
     fn keys_path(&self) -> PathBuf {
-        self.dir.join(KEYS_TARGET)
-    }
-
-    /// Path of a file for other state that belongs with the TUF metadata.
-    pub fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
+        self.dir.join("trusted-keys.json")
     }
 
     /// Whether the registry has used TUF before. From then on, its
