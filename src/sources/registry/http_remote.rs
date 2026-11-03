@@ -288,15 +288,11 @@ impl<'gctx> HttpRegistry<'gctx> {
         let merkle_root = root
             .parse()
             .with_context(|| format!("invalid merkle root `{root}` in config.json"))?;
-        if let Some(dl) = data.dl {
-            config.dl = dl;
-        }
-        if data.api.is_some() {
-            config.api = data.api;
-        }
-        if let Some(auth_required) = data.auth_required {
-            config.auth_required = auth_required;
-        }
+        // The unsigned values are not used at all: anyone who can tamper with
+        // config.json could set them.
+        config.dl = data.dl;
+        config.api = data.api;
+        config.auth_required = data.auth_required;
         Ok(LoadedConfig {
             config,
             merkle_root: Some(merkle_root),

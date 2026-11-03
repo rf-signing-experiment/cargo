@@ -29,8 +29,8 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use anyhow::bail;
 use bytes::Bytes;
-use futures::StreamExt as _;
 use cargo_util_schemas::index::EnvelopeSignature;
+use futures::StreamExt as _;
 use serde::Deserialize;
 use serde::Serialize;
 use tuffet::Updater;
@@ -240,7 +240,11 @@ impl Transport for HttpTransport<'_> {
         Ok(futures::stream::once(async { Ok(Bytes::from(body)) }).boxed())
     }
 
-    async fn fetch_target(&self, path: &str, max_length: u64) -> Result<ByteStream, TransportError> {
+    async fn fetch_target(
+        &self,
+        path: &str,
+        max_length: u64,
+    ) -> Result<ByteStream, TransportError> {
         let body = self.get(self.target_url(path)?, max_length).await?;
         Ok(futures::stream::once(async { Ok(Bytes::from(body)) }).boxed())
     }

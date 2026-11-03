@@ -28,7 +28,7 @@
       }
     },
     "signed": {
-      "description": "Optional signed values, a [`SignedConfig`], which override the\nunsigned ones.\n\nThis is unverified data. It is kept as received, so that signatures\ncan be checked over all of it, including fields this version of Cargo\ndoes not know. Decode it only after the signatures check out.",
+      "description": "Optional signed values, a [`SignedConfig`], which replace the\nunsigned ones.\n\nThis is unverified data. It is kept as received, so that signatures\ncan be checked over all of it, including fields this version of Cargo\ndoes not know. Decode it only after the signatures check out.",
       "anyOf": [
         {
           "$ref": "#/$defs/SignedConfig"
@@ -92,7 +92,7 @@
       ]
     },
     "SignedConfigData": {
-      "description": "The signed values of a [`SignedConfig`]. Fields that are set override\nthe matching unsigned fields of [`RegistryConfig`].",
+      "description": "The signed values of a [`SignedConfig`]. They replace the matching\nunsigned fields of [`RegistryConfig`], which are then ignored.",
       "type": "object",
       "properties": {
         "merkle": {
@@ -100,29 +100,25 @@
           "$ref": "#/$defs/SignedMerkle"
         },
         "dl": {
-          "description": "Overrides [`RegistryConfig::dl`].",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "Replaces [`RegistryConfig::dl`].",
+          "type": "string"
         },
         "api": {
-          "description": "Overrides [`RegistryConfig::api`].",
+          "description": "Replaces [`RegistryConfig::api`].",
           "type": [
             "string",
             "null"
           ]
         },
         "auth-required": {
-          "description": "Overrides [`RegistryConfig::auth_required`].",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "description": "Replaces [`RegistryConfig::auth_required`].",
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
-        "merkle"
+        "merkle",
+        "dl"
       ]
     },
     "SignedMerkle": {

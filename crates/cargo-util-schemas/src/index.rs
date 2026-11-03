@@ -349,7 +349,7 @@ pub struct RegistryConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<EnvelopeSignature>,
 
-    /// Optional signed values, a [`SignedConfig`], which override the
+    /// Optional signed values, a [`SignedConfig`], which replace the
     /// unsigned ones.
     ///
     /// This is unverified data. It is kept as received, so that signatures
@@ -396,8 +396,8 @@ impl SignedConfig {
     pub const TYPE: &'static str = "cargo-registry";
 }
 
-/// The signed values of a [`SignedConfig`]. Fields that are set override
-/// the matching unsigned fields of [`RegistryConfig`].
+/// The signed values of a [`SignedConfig`]. They replace the matching
+/// unsigned fields of [`RegistryConfig`], which are then ignored.
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
@@ -405,14 +405,15 @@ pub struct SignedConfigData {
     /// The Merkle tree holding the index files.
     pub merkle: SignedMerkle,
 
-    /// Overrides [`RegistryConfig::dl`].
-    pub dl: Option<String>,
+    /// Replaces [`RegistryConfig::dl`].
+    pub dl: String,
 
-    /// Overrides [`RegistryConfig::api`].
+    /// Replaces [`RegistryConfig::api`].
     pub api: Option<String>,
 
-    /// Overrides [`RegistryConfig::auth_required`].
-    pub auth_required: Option<bool>,
+    /// Replaces [`RegistryConfig::auth_required`].
+    #[serde(default)]
+    pub auth_required: bool,
 }
 
 /// The Merkle tree of a [`SignedConfigData`].

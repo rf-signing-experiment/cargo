@@ -77,6 +77,7 @@ libgit2-sys = "0.18.5"
 libloading = "0.9.0"
 memchr = "2.8.0"
 memfd = "0.6.5"
+merkle-store = { git = "https://github.com/rf-signing-experiment/merkle-store" }
 miow = "0.6.1"
 opener = "0.9.0"
 openssl = "0.10.76"
@@ -121,6 +122,7 @@ toml_writer = "1.1.1"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] } # be compatible with rustc_log: https://github.com/rust-lang/rust/blob/e51e98dde6a/compiler/rustc_log/Cargo.toml#L9
 tracing-chrome = "0.7.2"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tuffet = { git = "https://github.com/rf-signing-experiment/tuffet" }
 unicase = "2.9.0"
 unicode-ident = "1.0.24"
 unicode-width = "0.2.2"
@@ -129,8 +131,6 @@ varisat = "0.2.2"
 walkdir = "2.5.0"
 windows-sys = "0.61"
 winnow = "1.0.1"
-merkle-store = { git = "https://github.com/rf-signing-experiment/merkle-store" }
-tuffet = { git = "https://github.com/rf-signing-experiment/tuffet" }
 
 [workspace.lints.rust]
 rust_2018_idioms = "warn" # TODO: could this be removed?
