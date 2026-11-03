@@ -208,7 +208,7 @@ impl<'gctx> HttpRegistry<'gctx> {
 
     /// Verifies the signed part of `config`, if any, with the keys from the
     /// registry's TUF repository, and applies its values over the unsigned
-    /// ones. Without `-Ztuf`, the signed part is ignored.
+    /// ones.
     ///
     /// With `update`, refreshes the TUF metadata first. Otherwise uses the
     /// keys verified last time, without network access.
@@ -262,11 +262,16 @@ impl<'gctx> HttpRegistry<'gctx> {
             );
         }
         // The cached config.json is the last one accepted: it is only
-        // replaced after a new one passes these checks.
+        // replaced after a new one passes these checks. If a compromised
+        // key is used to sign a huge number, we can reset the sequence
+        // by replacing the key.
         let latest_local_version = self
             .config_from_filesystem()
-            .and_then(|c| c.signed)
-            .and_then(|s| s.get("version")?.as_u64())
+            .and_then(|c| {
+                let cached = c.signed?;
+                trusted.verify(&c.signatures, &cached).ok()?;
+                cached.get("version")?.as_u64()
+            })
             .unwrap_or(0);
         if signed.version < latest_local_version {
             bail!(
