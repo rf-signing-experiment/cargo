@@ -203,8 +203,9 @@ impl<'gctx> HttpRegistry<'gctx> {
     /// registry's TUF repository. The signed configuration then replaces the
     /// unsigned one.
     ///
-    /// With `update`, refreshes the TUF metadata first. Otherwise uses the
-    /// keys verified last time, without network access.
+    /// With `update`, `config` was just downloaded: refreshes the TUF metadata
+    /// first, and rejects an expired config. Otherwise `config` is the cached
+    /// copy, checked with the keys verified last time, without network access.
     async fn verify_config(
         &self,
         mut config: RegistryConfig,
@@ -268,8 +269,11 @@ impl<'gctx> HttpRegistry<'gctx> {
                 signed.version
             );
         }
-        // An expired config can't be refreshed while offline, so allow it.
-        if !inner.offline() && signed.expires <= inner.gctx.invocation_time() {
+        // Expiry protects against a server replaying an old config, so only
+        // check configs that were just downloaded. The cached one was
+        // accepted before, and is still used when no update was requested,
+        // just like the rest of the cached index.
+        if update && signed.expires <= inner.gctx.invocation_time() {
             bail!("signed config.json expired at {}", signed.expires);
         }
         // The unsigned values are not used at all: anyone who can tamper with
@@ -341,6 +345,13 @@ impl<'gctx> HttpRegistry<'gctx> {
         index_version: Option<&str>,
         root: SizedHash,
     ) -> CargoResult<LoadResponse> {
+        // A cached file was verified against a trusted root when it was
+        // stored. Unless the user asked for an update, use it as is.
+        if index_version.is_some() && (!self.inner().requested_update.get() || self.inner().offline()) {
+            trace!("using local {name} without checking the merkle tree");
+            return Ok(LoadResponse::CacheValid);
+        }
+
         // The root changes whenever a newer config.json is loaded.
         if self.merkle.root() != Some(root) {
             self.merkle.set_root(root).await;

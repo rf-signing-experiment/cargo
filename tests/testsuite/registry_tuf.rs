@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::prelude::*;
 use cargo_test_support::registry::{Package, RegistryBuilder, TestRegistry, registry_path};
-use cargo_test_support::{Project, project, str};
+use cargo_test_support::{Project, paths, project, str};
 use cargo_util::registry::make_dep_path;
 use merkle_store::{ContentHash, MerkleStore, SizedHash, TreeParameters, TreeReader, TreeWriter};
 use serde_json::{Value, json};
@@ -72,6 +72,8 @@ struct TufRegistry {
     /// The registry directory, served at the registry URL.
     dir: PathBuf,
     dl: String,
+    /// The merkle tree serving the index files.
+    store: MerkleStore<MerkleDir>,
     merkle_root: SizedHash,
     tuf_key: PrivateKey,
     online_key: (KeyId, PrivateKey),
@@ -89,8 +91,6 @@ impl TufRegistry {
             serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
         let dl = config["dl"].as_str().unwrap().to_owned();
 
-        // Move the index file into the merkle tree, so that it can only be
-        // found through the signed root.
         let store = MerkleStore::new(
             MerkleDir(dir.join("merkle")),
             4,
@@ -99,21 +99,13 @@ impl TufRegistry {
                 breadth: 4,
             },
         );
-        let merkle_root = futures::executor::block_on(async {
-            let path = dir.join(make_dep_path("bar", false));
-            store
-                .put_object("bar", fs::read(&path).unwrap())
-                .await
-                .unwrap();
-            fs::remove_file(path).unwrap();
-            store.commit().await.unwrap();
-            store.root().unwrap()
-        });
+        let merkle_root = move_to_tree(&store, &dir, "bar");
 
         let mut registry = TufRegistry {
             _server: server,
             dir,
             dl,
+            store,
             merkle_root,
             tuf_key: PrivateKey::generate(&SignatureScheme::Ed25519).unwrap(),
             online_key: (
@@ -125,6 +117,19 @@ impl TufRegistry {
         registry.publish_keys();
         registry.write_config(&registry.signed_config(1));
         registry
+    }
+
+    /// Publishes `name` at `vers` into the merkle tree. Call
+    /// [`TufRegistry::write_config`] to serve the new root.
+    fn publish(&mut self, name: &str, vers: &str) {
+        let path = self.dir.join(make_dep_path(name, false));
+        // Put back the versions in the tree, so that `publish` appends to them.
+        if let Some(data) = futures::executor::block_on(self.store.get_file(name)).unwrap() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, data).unwrap();
+        }
+        Package::new(name, vers).publish();
+        self.merkle_root = move_to_tree(&self.store, &self.dir, name);
     }
 
     /// A `config.json` whose signed part has `version`, signed with the
@@ -226,6 +231,30 @@ impl TufRegistry {
             fs::write(metadata_dir.join(name), data).unwrap();
         }
     }
+}
+
+/// Moves the index file of `name` into the merkle tree, so that it can only
+/// be found through the signed root. Returns the new root.
+fn move_to_tree(store: &MerkleStore<MerkleDir>, dir: &std::path::Path, name: &str) -> SizedHash {
+    futures::executor::block_on(async {
+        let path = dir.join(make_dep_path(name, false));
+        store
+            .put_object(name, fs::read(&path).unwrap())
+            .await
+            .unwrap();
+        fs::remove_file(path).unwrap();
+        store.commit().await.unwrap();
+        store.root().unwrap()
+    })
+}
+
+/// The cached `config.json` of the only registry Cargo has used.
+fn cached_config_path() -> PathBuf {
+    let index = paths::cargo_home().join("registry/index");
+    let mut dirs = fs::read_dir(index).unwrap();
+    let dir = dirs.next().unwrap().unwrap().path();
+    assert!(dirs.next().is_none());
+    dir.join("config.json")
 }
 
 fn project_with_bar() -> Project {
@@ -542,6 +571,117 @@ Caused by:
 
 Caused by:
   0 of the required 1 signatures are valid
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn cached_index_used_without_update() {
+    let mut registry = TufRegistry::new();
+    let p = project_with_bar();
+    p.cargo("fetch -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .run();
+
+    // Another project updates to a new root, which changes `bar`'s part of
+    // the tree without fetching it.
+    registry.publish("bar", "0.0.2");
+    registry.publish("baz", "0.0.1");
+    registry.write_config(&registry.signed_config(2));
+    let other = project()
+        .at("other")
+        .file(
+            "Cargo.toml",
+            r#"
+                [package]
+                name = "other"
+                version = "0.0.1"
+                edition = "2015"
+
+                [dependencies]
+                baz = "0.0.1"
+            "#,
+        )
+        .file("src/main.rs", "fn main() {}")
+        .build();
+    other
+        .cargo("generate-lockfile -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .run();
+
+    // Without an update, the cached index file is used without walking the
+    // tree, so no tree nodes are needed.
+    let merkle = registry.dir.join("merkle");
+    let hidden = registry.dir.join("merkle-hidden");
+    fs::rename(&merkle, &hidden).unwrap();
+    p.cargo("fetch -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .with_stderr_data(str![[r#""#]])
+        .run();
+    p.cargo("fetch -Ztuf --offline")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .with_stderr_data(str![[r#""#]])
+        .run();
+
+    // An update still walks the tree, and finds the new version.
+    fs::rename(&hidden, &merkle).unwrap();
+    p.cargo("update -Ztuf --verbose")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+[UNCHANGED] bar v0.0.1 (available: v0.0.2)
+[NOTE] to see how you depend on a package, run `cargo tree --invert <dep>@<ver>`
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn expired_cached_config() {
+    let registry = TufRegistry::new();
+    let p = project_with_bar();
+    p.cargo("fetch -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .run();
+
+    // The config expires, both in the cache and on the server.
+    let expired = registry.signed_config_with(1, |payload| {
+        payload["expires"] = "2020-01-01T00:00:00Z".into();
+    });
+    registry.write_config(&expired);
+    fs::write(
+        cached_config_path(),
+        serde_json::to_vec_pretty(&expired).unwrap(),
+    )
+    .unwrap();
+
+    // Without an update, the cached config is still used.
+    p.cargo("fetch -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .with_stderr_data(str![[r#""#]])
+        .run();
+
+    // An update downloads the config, and rejects it.
+    p.cargo("update -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[ERROR] failed to get `bar` as a dependency of package `foo v0.0.1 ([ROOT]/foo)`
+
+Caused by:
+  failed to load source for dependency `bar`
+
+Caused by:
+  unable to update registry `crates-io`
+
+Caused by:
+  failed to query replaced source registry `crates-io`
+
+Caused by:
+  signed config.json expired at 2020-01-01T00:00:00Z
 
 "#]])
         .run();
