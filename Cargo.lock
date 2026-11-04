@@ -5245,7 +5245,8 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tuffet"
 version = "0.1.0"
-source = "git+https://github.com/rf-signing-experiment/tuffet#57817161bc6e0c3d01a34a861e27c7c63e25e1bf"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c274995c26c90adc51a0b30b4c7d149518899f641813545476dc258e0aea081"
 dependencies = [
  "bytes",
  "ed25519-dalek",

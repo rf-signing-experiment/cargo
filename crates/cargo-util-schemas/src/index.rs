@@ -342,6 +342,11 @@ pub struct RegistryConfig {
     #[serde(default)]
     pub auth_required: bool,
 
+    /// Serve the index files through a Merkle tree instead of at their
+    /// usual paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merkle: Option<MerkleConfig>,
+
     /// Signatures over the canonical JSON of [`RegistryConfig::signed`].
     ///
     /// Together with `signed`, this makes `config.json` a TUF-style envelope
@@ -349,8 +354,8 @@ pub struct RegistryConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<EnvelopeSignature>,
 
-    /// Optional signed values, a [`SignedConfig`], which replace the
-    /// unsigned ones.
+    /// Optional signed configuration, a [`SignedConfig`]. Once verified, its
+    /// `data` replaces this whole configuration.
     ///
     /// This is unverified data. It is kept as received, so that signatures
     /// can be checked over all of it, including fields this version of Cargo
@@ -387,8 +392,8 @@ pub struct SignedConfig {
     #[cfg_attr(feature = "unstable-schema", schemars(with = "String"))]
     pub expires: jiff::Timestamp,
 
-    /// The signed values.
-    pub data: SignedConfigData,
+    /// The signed configuration. It replaces the unsigned one entirely.
+    pub data: RegistryConfig,
 }
 
 impl SignedConfig {
@@ -396,30 +401,10 @@ impl SignedConfig {
     pub const TYPE: &'static str = "cargo-registry";
 }
 
-/// The signed values of a [`SignedConfig`]. They replace the matching
-/// unsigned fields of [`RegistryConfig`], which are then ignored.
-#[derive(Deserialize, Serialize, Debug, Clone)]
-#[serde(rename_all = "kebab-case")]
-#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
-pub struct SignedConfigData {
-    /// The Merkle tree holding the index files.
-    pub merkle: SignedMerkle,
-
-    /// Replaces [`RegistryConfig::dl`].
-    pub dl: String,
-
-    /// Replaces [`RegistryConfig::api`].
-    pub api: Option<String>,
-
-    /// Replaces [`RegistryConfig::auth_required`].
-    #[serde(default)]
-    pub auth_required: bool,
-}
-
-/// The Merkle tree of a [`SignedConfigData`].
+/// The Merkle tree of [`RegistryConfig::merkle`].
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
-pub struct SignedMerkle {
+pub struct MerkleConfig {
     /// Hex-encoded root hash: a size class byte followed by the SHA-256.
     pub sha256: String,
 }

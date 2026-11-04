@@ -277,6 +277,32 @@ required by package `foo v0.0.1 ([ROOT]/foo)`
 }
 
 #[cargo_test]
+fn unsigned_merkle() {
+    let registry = TufRegistry::new();
+    registry.write_config(&json!({
+        "dl": registry.dl,
+        "merkle": { "sha256": registry.merkle_root.to_string() },
+    }));
+    let p = project_with_bar();
+
+    // The merkle protocol works without signing, and does not pin the registry to TUF.
+    p.cargo("fetch -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+[DOWNLOADING] crates ...
+[DOWNLOADED] bar v0.0.1 (registry `dummy-registry`)
+
+"#]])
+        .run();
+    registry.write_config(&registry.signed_config(1));
+    p.cargo("generate-lockfile -Ztuf")
+        .masquerade_as_nightly_cargo(&["tuf"])
+        .run();
+}
+
+#[cargo_test]
 fn tampered_config() {
     let registry = TufRegistry::new();
     let mut config = registry.signed_config(1);

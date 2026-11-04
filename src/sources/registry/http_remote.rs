@@ -58,14 +58,6 @@ const LAST_MODIFIED: &'static str = "last-modified";
 
 const UNKNOWN: &'static str = "Unknown";
 
-/// Registry configuration with its signed values applied.
-#[derive(Clone)]
-struct LoadedConfig {
-    config: RegistryConfig,
-    /// Root of the Merkle tree holding the index, if the config is signed.
-    merkle_root: Option<ContentHash>,
-}
-
 /// A registry served by the HTTP-based registry API.
 ///
 /// This type is primarily accessed through the [`RegistryData`] trait.
@@ -88,7 +80,7 @@ pub struct HttpRegistry<'gctx> {
     name: InternedString,
 
     /// Cached registry configuration.
-    registry_config: Mutex<Option<LoadedConfig>>,
+    registry_config: Mutex<Option<RegistryConfig>>,
 
     /// Backend used for making network requests.
     merkle: MerkleStore<HttpBackend<'gctx>>,
@@ -125,15 +117,15 @@ impl<'gctx> HttpRegistry<'gctx> {
 
     /// Get the registry configuration from either cache or remote.
     async fn config(&self) -> CargoResult<RegistryConfig> {
-        let Some(loaded) = self.config_opt().await? else {
+        let Some(config) = self.config_opt().await? else {
             return Err(anyhow::anyhow!("config.json not found"));
         };
-        Ok(loaded.config)
+        Ok(config)
     }
 
     /// Get the registry configuration from either cache or remote.
     /// Returns None if the config is not available.
-    async fn config_opt(&self) -> CargoResult<Option<LoadedConfig>> {
+    async fn config_opt(&self) -> CargoResult<Option<RegistryConfig>> {
         let mut config = self.registry_config.lock().await;
         if let Some(config) = &*config
             && self.inner().is_fresh(RegistryConfig::NAME)
@@ -146,16 +138,16 @@ impl<'gctx> HttpRegistry<'gctx> {
         }
     }
 
-    async fn config_opt_inner(&self) -> CargoResult<Option<LoadedConfig>> {
+    async fn config_opt_inner(&self) -> CargoResult<Option<RegistryConfig>> {
         debug!("loading config");
         let index_path = self.assert_index_locked(&self.inner().index_cache_path);
         let config_json_path = index_path.join(RegistryConfig::NAME);
         if self.inner().is_fresh(RegistryConfig::NAME)
             && let Some(config) = self.config_from_filesystem()
             // If the cached copy is invalid, fetch a fresh one.
-            && let Ok(loaded) = self.verify_config(config, false).await
+            && let Ok(config) = self.verify_config(config, false).await
         {
-            return Ok(Some(loaded));
+            return Ok(Some(config));
         }
 
         // Check if there's a cached config that says auth is required.
@@ -191,13 +183,13 @@ impl<'gctx> HttpRegistry<'gctx> {
             } => {
                 trace!("config loaded");
                 let config = serde_json::from_slice(&raw_data)?;
-                let loaded = self.verify_config(config, true).await?;
+                let config = self.verify_config(config, true).await?;
                 if paths::create_dir_all(&config_json_path.parent().unwrap()).is_ok() {
                     if let Err(e) = fs::write(&config_json_path, &raw_data) {
                         tracing::debug!("failed to write config.json cache: {}", e);
                     }
                 }
-                Ok(Some(loaded))
+                Ok(Some(config))
             }
             LoadResponse::NotFound => Ok(None),
             LoadResponse::CacheValid => Err(crate::util::internal(
@@ -207,8 +199,8 @@ impl<'gctx> HttpRegistry<'gctx> {
     }
 
     /// Verifies the signed part of `config`, if any, with the keys from the
-    /// registry's TUF repository, and applies its values over the unsigned
-    /// ones.
+    /// registry's TUF repository. The signed configuration then replaces the
+    /// unsigned one.
     ///
     /// With `update`, refreshes the TUF metadata first. Otherwise uses the
     /// keys verified last time, without network access.
@@ -216,13 +208,12 @@ impl<'gctx> HttpRegistry<'gctx> {
         &self,
         mut config: RegistryConfig,
         update: bool,
-    ) -> CargoResult<LoadedConfig> {
+    ) -> CargoResult<RegistryConfig> {
         let inner = self.inner();
         if !inner.gctx.cli_unstable().tuf {
-            return Ok(LoadedConfig {
-                config,
-                merkle_root: None,
-            });
+            // The merkle protocol is unstable too.
+            config.merkle = None;
+            return Ok(config);
         }
         let tuf = inner.tuf_dir();
         let Some(signed) = config.signed.clone() else {
@@ -230,10 +221,7 @@ impl<'gctx> HttpRegistry<'gctx> {
             if tuf.is_pinned() {
                 bail!("config.json is not signed, but this registry has used TUF before");
             }
-            return Ok(LoadedConfig {
-                config,
-                merkle_root: None,
-            });
+            return Ok(config);
         };
         let trusted = if update {
             tuf.update_keys(
@@ -283,20 +271,9 @@ impl<'gctx> HttpRegistry<'gctx> {
         if !inner.offline() && signed.expires <= inner.gctx.invocation_time() {
             bail!("signed config.json expired at {}", signed.expires);
         }
-        let data = signed.data;
-        let root = &data.merkle.sha256;
-        let merkle_root = root
-            .parse()
-            .with_context(|| format!("invalid merkle root `{root}` in config.json"))?;
         // The unsigned values are not used at all: anyone who can tamper with
         // config.json could set them.
-        config.dl = data.dl;
-        config.api = data.api;
-        config.auth_required = data.auth_required;
-        Ok(LoadedConfig {
-            config,
-            merkle_root: Some(merkle_root),
-        })
+        Ok(signed.data)
     }
 
     /// Get the cached registry configuration from the filesystem, if it exists.
@@ -440,14 +417,17 @@ impl<'gctx> RegistryData for HttpRegistry<'gctx> {
         index_version: Option<&str>,
     ) -> CargoResult<LoadResponse> {
         // Ensure the config is loaded.
-        let Some(loaded) = self.config_opt().await? else {
+        let Some(config) = self.config_opt().await? else {
             return Ok(LoadResponse::NotFound);
         };
         self.inner()
             .auth_required
-            .update(|v| v || loaded.config.auth_required);
+            .update(|v| v || config.auth_required);
 
-        if let Some(root) = loaded.merkle_root {
+        if let Some(merkle) = &config.merkle {
+            let root = merkle.sha256.parse().with_context(|| {
+                format!("invalid merkle root `{}` in config.json", merkle.sha256)
+            })?;
             self.merkle_fetch(name, index_version, root).await
         } else {
             self.sparse_fetch(name, index_version).await
