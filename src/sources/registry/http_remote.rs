@@ -22,6 +22,7 @@ use http::HeaderValue;
 use http::Response;
 use merkle_store::ContentHash;
 use merkle_store::MerkleStore;
+use merkle_store::SizedHash;
 use merkle_store::TreeParameters;
 use merkle_store::TreeReader;
 use tracing::debug;
@@ -338,7 +339,7 @@ impl<'gctx> HttpRegistry<'gctx> {
         &self,
         name: &str,
         index_version: Option<&str>,
-        root: ContentHash,
+        root: SizedHash,
     ) -> CargoResult<LoadResponse> {
         // The root changes whenever a newer config.json is loaded.
         if self.merkle.root() != Some(root) {
@@ -823,6 +824,7 @@ impl TreeReader for HttpBackend<'_> {
     async fn read(
         &self,
         hash: &ContentHash,
+        _size_limit: usize,
         is_data: bool,
     ) -> Result<Option<Vec<u8>>, Self::Error> {
         let hash = hash.to_string();

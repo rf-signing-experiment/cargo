@@ -3282,7 +3282,7 @@ dependencies = [
 [[package]]
 name = "merkle-store"
 version = "0.1.0"
-source = "git+https://github.com/rf-signing-experiment/merkle-store#712d5359f4de121ba794deeb6c5d57c883324f40"
+source = "git+https://github.com/rf-signing-experiment/merkle-store#98df87175d45cf3d7b2eae7be7ccb6554876371b"
 dependencies = [
  "borsh",
  "futures",

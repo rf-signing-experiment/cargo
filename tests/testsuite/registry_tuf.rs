@@ -10,7 +10,7 @@ use crate::prelude::*;
 use cargo_test_support::registry::{Package, RegistryBuilder, TestRegistry, registry_path};
 use cargo_test_support::{Project, project, str};
 use cargo_util::registry::make_dep_path;
-use merkle_store::{ContentHash, MerkleStore, TreeParameters, TreeReader, TreeWriter};
+use merkle_store::{ContentHash, MerkleStore, SizedHash, TreeParameters, TreeReader, TreeWriter};
 use serde_json::{Value, json};
 use tuffet::crypto::{HashAlgorithm, PrivateKey, Signer};
 use tuffet::metadata::{
@@ -32,7 +32,12 @@ impl MerkleDir {
 impl TreeReader for MerkleDir {
     type Error = io::Error;
 
-    async fn read(&self, hash: &ContentHash, is_data: bool) -> io::Result<Option<Vec<u8>>> {
+    async fn read(
+        &self,
+        hash: &ContentHash,
+        _size_limit: usize,
+        is_data: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
         Ok(fs::read(self.path(hash, is_data)).ok())
     }
 }
@@ -67,7 +72,7 @@ struct TufRegistry {
     /// The registry directory, served at the registry URL.
     dir: PathBuf,
     dl: String,
-    merkle_root: ContentHash,
+    merkle_root: SizedHash,
     tuf_key: PrivateKey,
     online_key: (KeyId, PrivateKey),
     /// Version of the latest targets, snapshot and timestamp metadata.
