@@ -1,7 +1,7 @@
-//! Async wrapper around cURL for making managing HTTP requests.
+//! cURL backend for the async HTTP client.
 //!
 //! Requests are executed in parallel using cURL [`Multi`] on
-//! a worker thread that is owned by the Client.
+//! a worker thread that is owned by the [`CurlClient`].
 
 use std::io::Cursor;
 use std::io::Read;
@@ -13,7 +13,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
-use std::time::Instant;
 
 use cargo_util::collections::HashMap;
 use curl::easy::Easy2;
@@ -23,71 +22,42 @@ use curl::easy::WriteError;
 use curl::multi::Easy2Handle;
 use curl::multi::Multi;
 use futures::channel::oneshot;
-use portable_atomic::AtomicI64;
-use portable_atomic::AtomicU64;
 use tracing::{debug, error, trace, warn};
 
+use super::Error;
+use super::Extensions;
+use super::HttpResult;
+use super::LowSpeedTimeout;
+use super::Request;
+use super::Response;
+use super::Stats;
 use crate::util::network::http::HandleConfiguration;
 use crate::util::network::http::HttpTimeout;
-
-type Response = http::Response<Vec<u8>>;
-type Request = http::Request<Vec<u8>>;
-type HttpResult<T> = std::result::Result<T, Error>;
-
-#[derive(Debug, Clone, thiserror::Error)]
-#[non_exhaustive]
-pub enum Error {
-    #[error(transparent)]
-    Multi(#[from] curl::MultiError),
-
-    #[error(transparent)]
-    Easy(#[from] curl::Error),
-
-    #[error(
-        "transfer too slow: failed to transfer more than {low_speed_limit} bytes in {}s (transferred {transferred} bytes)",
-        timeout_dur.as_secs()
-    )]
-    TooSlow {
-        low_speed_limit: u32,
-        timeout_dur: Duration,
-        transferred: u64,
-    },
-
-    #[error("failed to convert header value of `{name}` to string: {bytes:?}")]
-    BadHeader { name: String, bytes: Vec<u8> },
-}
 
 struct Message {
     easy: Easy2<Collector>,
     sender: oneshot::Sender<HttpResult<Response>>,
 }
 
-#[derive(Default)]
-struct Stats {
-    dl_remaining: AtomicI64,
-    dl_transferred: AtomicU64,
-}
-
-/// HTTP Client. Creating a new client spawns a cURL `Multi` and
+/// cURL-based HTTP client. Creating a new client spawns a cURL `Multi` and
 /// thread that is used for all HTTP requests by this client.
-pub struct Client {
+pub(super) struct CurlClient {
     channel: Option<Sender<Message>>,
     thread_handle: Option<JoinHandle<()>>,
     handle_config: HandleConfiguration,
     stats: Arc<Stats>,
 }
 
-impl Client {
+impl CurlClient {
     /// Spawns a new worker thread where HTTP request execute.
-    pub fn new(handle_config: HandleConfiguration) -> Client {
+    pub(super) fn new(handle_config: HandleConfiguration, stats: Arc<Stats>) -> CurlClient {
         let (tx, rx) = mpsc::channel();
-        let stats = Arc::new(Stats::default());
         let timeout = handle_config.timeout.clone();
         let worker_stats = stats.clone();
         let handle = std::thread::spawn(move || {
             WorkerServer::run(rx, handle_config.multiplexing, timeout, worker_stats)
         });
-        Client {
+        CurlClient {
             channel: Some(tx),
             thread_handle: Some(handle),
             handle_config,
@@ -97,7 +67,7 @@ impl Client {
 
     /// Perform a blocking HTTP request using this client.
     /// Does not start an async executor.
-    pub fn request_blocking(&self, request: Request) -> HttpResult<Response> {
+    pub(super) fn request_blocking(&self, request: Request) -> HttpResult<Response> {
         let mut handle = self.request_helper(request)?;
         // Configure the handle timeout since we're blocking here and not using the
         // client-level timeout.
@@ -107,7 +77,7 @@ impl Client {
     }
 
     /// Perform an HTTP request using this client.
-    pub async fn request(&self, request: Request) -> HttpResult<Response> {
+    pub(super) async fn request(&self, request: Request) -> HttpResult<Response> {
         let handle = self.request_helper(request)?;
         let (sender, receiver) = oneshot::channel();
         let req = Message {
@@ -169,29 +139,14 @@ impl Client {
 
         Ok(handle)
     }
-
-    /// Returns the number pending bytes across all active transfers.
-    pub fn bytes_pending(&self) -> u64 {
-        self.stats
-            .dl_remaining
-            .load(Ordering::Acquire)
-            .try_into()
-            .unwrap()
-    }
 }
 
-impl Drop for Client {
+impl Drop for CurlClient {
     fn drop(&mut self) {
         // Close the channel
         drop(self.channel.take().unwrap());
         // Join the thread
         let _ = self.thread_handle.take().unwrap().join();
-    }
-}
-
-impl std::fmt::Debug for Client {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("http_async::Client").finish()
     }
 }
 
@@ -212,14 +167,8 @@ struct WorkerServer {
     >,
     /// Next token to use
     token: usize,
-    /// Global timeout configuration
-    timeout: HttpTimeout,
-    /// Global transfer statistics
-    stats: Arc<Stats>,
-    /// Instant when the current low speed window started
-    low_speed_window_start: Instant,
-    /// Amount of total bytes transferred when the current low speed window started
-    low_speed_window_initial: u64,
+    /// Tracks the global low speed timeout
+    low_speed: LowSpeedTimeout,
 }
 
 impl WorkerServer {
@@ -243,10 +192,7 @@ impl WorkerServer {
             multi,
             handles: HashMap::default(),
             token: 0,
-            timeout,
-            stats,
-            low_speed_window_start: Instant::now(),
-            low_speed_window_initial: 0,
+            low_speed: LowSpeedTimeout::new(timeout, stats),
         };
         worker.worker_loop();
     }
@@ -277,35 +223,6 @@ impl WorkerServer {
         };
         response.extensions_mut().insert(extensions);
         response
-    }
-
-    /// Marks the start of a new timeout window.
-    fn reset_low_speed_timeout(&mut self) {
-        self.low_speed_window_start = Instant::now();
-        self.low_speed_window_initial = self.stats.dl_transferred.load(Ordering::Acquire);
-    }
-
-    /// Return an error if we're at the end of a timeout window, we haven't
-    /// made enough progress.
-    fn check_low_speed_timeout(&mut self) -> Option<Error> {
-        // Make sure we've waited for the timeout duration
-        if Instant::now().duration_since(self.low_speed_window_start) < self.timeout.dur {
-            return None;
-        }
-
-        // Calculate how much we've transferred since the last check.
-        let current = self.stats.dl_transferred.load(Ordering::Acquire);
-        let transferred = current.saturating_sub(self.low_speed_window_initial);
-        self.reset_low_speed_timeout();
-        if transferred < self.timeout.low_speed_limit.into() {
-            Some(Error::TooSlow {
-                low_speed_limit: self.timeout.low_speed_limit,
-                timeout_dur: self.timeout.dur,
-                transferred,
-            })
-        } else {
-            None
-        }
     }
 
     fn worker_loop(&mut self) {
@@ -341,7 +258,7 @@ impl WorkerServer {
 
                     if running > 0 {
                         // Check for low speed timeout.
-                        if let Some(timeout_error) = self.check_low_speed_timeout() {
+                        if let Some(timeout_error) = self.low_speed.check() {
                             self.fail_and_drain(&timeout_error);
                             continue;
                         }
@@ -387,7 +304,7 @@ impl WorkerServer {
                         match self.incoming_work.recv() {
                             Ok(msg) => {
                                 trace!("resuming work");
-                                self.reset_low_speed_timeout();
+                                self.low_speed.reset();
                                 self.enqueue_request(msg);
                                 wait_backoff = INITIAL_DELAY;
                             }
@@ -468,7 +385,7 @@ impl Handler for Collector {
 
     fn debug(&mut self, kind: InfoType, data: &[u8]) {
         if self.debug {
-            super::http::debug(kind, data);
+            crate::util::network::http::debug(kind, data);
         }
     }
 
@@ -495,46 +412,6 @@ impl Drop for Collector {
         self.global_stats
             .dl_remaining
             .fetch_add(-self.dl_remaining_delta, Ordering::Release);
-    }
-}
-
-/// Additional fields on an [`http::Response`].
-#[derive(Clone)]
-struct Extensions {
-    client_ip: Option<String>,
-    effective_url: Option<String>,
-}
-
-pub trait ResponsePartsExtensions {
-    fn client_ip(&self) -> Option<&str>;
-    fn effective_url(&self) -> Option<&str>;
-}
-
-impl ResponsePartsExtensions for http::response::Parts {
-    fn client_ip(&self) -> Option<&str> {
-        self.extensions
-            .get::<Extensions>()
-            .and_then(|extensions| extensions.client_ip.as_deref())
-    }
-
-    fn effective_url(&self) -> Option<&str> {
-        self.extensions
-            .get::<Extensions>()
-            .and_then(|extensions| extensions.effective_url.as_deref())
-    }
-}
-
-impl ResponsePartsExtensions for Response {
-    fn client_ip(&self) -> Option<&str> {
-        self.extensions()
-            .get::<Extensions>()
-            .and_then(|extensions| extensions.client_ip.as_deref())
-    }
-
-    fn effective_url(&self) -> Option<&str> {
-        self.extensions()
-            .get::<Extensions>()
-            .and_then(|extensions| extensions.effective_url.as_deref())
     }
 }
 
