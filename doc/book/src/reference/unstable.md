@@ -132,6 +132,7 @@ Each new feature described below should explain how to use it.
 * Other
     * [gitoxide](#gitoxide) --- Use `gitoxide` instead of `git2` for a set of operations.
     * [script](#script) --- Enable support for single-file `.rs` packages.
+    * [reqwest](#reqwest) --- Use `reqwest` as the HTTP backend instead of `curl`.
     * [native-completions](#native-completions) --- Move cargo shell completions to native completions.
     * [Package message format](#package-message-format) --- Message format for `cargo package`.
     * [`fix-edition`](#fix-edition) --- A permanently unstable edition migration helper.
@@ -1367,6 +1368,17 @@ It requires the `-Zpublish-timeout` command-line options to be set.
 # config.toml
 [publish]
 timeout = 300  # in seconds
+```
+
+## reqwest
+
+* Tracking Issue: None
+
+The `-Zreqwest` flag is reserved for using [`reqwest`](https://crates.io/crates/reqwest)
+as Cargo's HTTP backend instead of `curl`. It currently has no effect.
+
+```sh
+cargo +nightly -Zreqwest fetch
 ```
 
 ## `cargo config`
